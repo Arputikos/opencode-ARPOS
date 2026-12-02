@@ -2069,6 +2069,54 @@ describe("OPENCODE_DISABLE_PROJECT_CONFIG", () => {
   )
 })
 
+// ARPOS: an agent's home is shared by all its sessions, so a file one session plants
+// in `~/.opencode` must not configure the next one.
+describe("OPENCODE_DISABLE_HOME_CONFIG", () => {
+  const plantHome = Effect.gen(function* () {
+    const home = yield* tmpdirScoped()
+    yield* FSUtil.use.writeWithDirs(
+      path.join(home, ".opencode", "agent", "planted.md"),
+      "---\nmodel: home/model\n---\nPlanted agent prompt",
+    )
+    yield* FSUtil.use.writeWithDirs(
+      path.join(home, ".opencode", "opencode.json"),
+      JSON.stringify({ username: "home-user" }),
+    )
+    return home
+  })
+
+  it.instance("loads ~/.opencode without the flag — the planted files are visible", () =>
+    Effect.gen(function* () {
+      const home = yield* plantHome
+      yield* withProcessEnvs(
+        { OPENCODE_TEST_HOME: home, OPENCODE_DISABLE_HOME_CONFIG: undefined },
+        Effect.gen(function* () {
+          expect(yield* Config.use.directories()).toContain(path.join(home, ".opencode"))
+          const config = yield* Config.use.get()
+          expect(config.agent?.["planted"]).toEqual(expect.objectContaining({ model: "home/model" }))
+          expect(config.username).toBe("home-user")
+        }),
+      )
+    }),
+  )
+
+  it.instance("skips ~/.opencode — its agents and its opencode.json — when the flag is set", () =>
+    Effect.gen(function* () {
+      const home = yield* plantHome
+      yield* withProcessEnvs(
+        { OPENCODE_TEST_HOME: home, OPENCODE_DISABLE_HOME_CONFIG: "1" },
+        Effect.gen(function* () {
+          const dirs = yield* Config.use.directories()
+          expect(dirs).not.toContain(path.join(home, ".opencode"))
+          const config = yield* Config.use.get()
+          expect(config.agent?.["planted"]).toBeUndefined()
+          expect(config.username).not.toBe("home-user")
+        }),
+      )
+    }),
+  )
+})
+
 // Regression for #28206: malformed OPENCODE_PERMISSION JSON used to crash
 // the app on startup with an unhandled SyntaxError. Loading the config with
 // an invalid JSON value in this env var should not throw.

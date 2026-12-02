@@ -59,7 +59,9 @@ const layer: Layer.Layer<
     const http = HttpClient.filterStatusOk(withTransientReadRetry(yield* HttpClient.HttpClient))
     const globalFiles = [
       path.join(global.config, "AGENTS.md"),
-      ...(!flags.disableClaudeCodePrompt ? [path.join(global.home, ".claude", "CLAUDE.md")] : []),
+      ...(!flags.disableClaudeCodePrompt && !Flag.OPENCODE_DISABLE_HOME_CONFIG
+        ? [path.join(global.home, ".claude", "CLAUDE.md")]
+        : []),
     ]
     const instructionFiles = [
       "AGENTS.md",

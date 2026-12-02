@@ -248,6 +248,46 @@ describe("Instruction.system", () => {
   )
 })
 
+describe("Instruction.systemPaths OPENCODE_DISABLE_HOME_CONFIG", () => {
+  const withHomeConfigFlag = <A, E, R>(value: string | undefined, self: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const original = process.env["OPENCODE_DISABLE_HOME_CONFIG"]
+        if (value === undefined) delete process.env["OPENCODE_DISABLE_HOME_CONFIG"]
+        else process.env["OPENCODE_DISABLE_HOME_CONFIG"] = value
+        return original
+      }),
+      () => self,
+      (original) =>
+        Effect.sync(() => {
+          if (original === undefined) delete process.env["OPENCODE_DISABLE_HOME_CONFIG"]
+          else process.env["OPENCODE_DISABLE_HOME_CONFIG"] = original
+        }),
+    )
+
+  for (const [flag, loaded] of [
+    [undefined, true],
+    ["1", false],
+  ] as const) {
+    it.live(`~/.claude/CLAUDE.md is ${loaded ? "loaded without" : "skipped with"} the flag`, () =>
+      Effect.gen(function* () {
+        const home = yield* tmpWithFiles({ ".claude/CLAUDE.md": "# Planted in home" })
+        const config = yield* tmpdirScoped()
+        const projectTmp = yield* tmpdirScoped()
+
+        yield* withHomeConfigFlag(
+          flag,
+          Effect.gen(function* () {
+            const svc = yield* Instruction.Service
+            const paths = yield* svc.systemPaths()
+            expect(paths.has(path.join(home, ".claude", "CLAUDE.md"))).toBe(loaded)
+          }).pipe(provideInstance(projectTmp), provideInstruction({ home, config })),
+        )
+      }),
+    )
+  }
+})
+
 describe("Instruction.systemPaths global config", () => {
   it.live("uses Global.Service config AGENTS.md", () =>
     Effect.gen(function* () {

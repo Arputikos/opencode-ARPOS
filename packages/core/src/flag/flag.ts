@@ -54,6 +54,11 @@ export const Flag = {
   get OPENCODE_DISABLE_PROJECT_CONFIG() {
     return truthy("OPENCODE_DISABLE_PROJECT_CONFIG")
   },
+  // ARPOS: the home directory is shared by every session of an agent, so nothing
+  // there may configure OpenCode (`~/.opencode`, `~/.claude/CLAUDE.md`).
+  get OPENCODE_DISABLE_HOME_CONFIG() {
+    return truthy("OPENCODE_DISABLE_HOME_CONFIG")
+  },
   get OPENCODE_EXPERIMENTAL_REFERENCES() {
     return enabledByExperimental("OPENCODE_EXPERIMENTAL_REFERENCES")
   },

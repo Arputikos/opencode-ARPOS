@@ -48,6 +48,8 @@ export type StreamInput = {
   deferredTools?: string[]
   retries?: number
   toolChoice?: "auto" | "required" | "none"
+  /** ARPOS: the input size at which this step compacts on its own (`autoCompactAt`); the engine's limit when absent. */
+  autoCompactAt?: number
 }
 
 export type StreamRequest = StreamInput & {

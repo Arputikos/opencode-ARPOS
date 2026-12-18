@@ -91,6 +91,8 @@ interface ProcessorContext extends Input {
   blocked: boolean
   needsCompaction: boolean
   overflowRejected: boolean
+  /** ARPOS: where this step compacts on its own — `LLM.StreamInput.autoCompactAt`. */
+  autoCompactAt: number | undefined
   currentText: SessionV1.TextPart | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
 }
@@ -132,6 +134,7 @@ const layer = Layer.effect(
         blocked: false,
         needsCompaction: false,
         overflowRejected: false,
+        autoCompactAt: undefined,
         currentText: undefined,
         reasoningMap: {},
       }
@@ -525,7 +528,7 @@ const layer = Layer.effect(
               .pipe(Effect.ignore, Effect.forkIn(scope))
             if (
               !ctx.assistantMessage.summary &&
-              isOverflow({ cfg: yield* config.get(), tokens: usage.tokens, model: ctx.model })
+              isOverflow({ cfg: yield* config.get(), tokens: usage.tokens, model: ctx.model, at: ctx.autoCompactAt })
             ) {
               ctx.needsCompaction = true
             }
@@ -681,6 +684,7 @@ const layer = Layer.effect(
         })
         ctx.needsCompaction = false
         ctx.overflowRejected = false
+        ctx.autoCompactAt = streamInput.autoCompactAt
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
 
         return yield* Effect.gen(function* () {

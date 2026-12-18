@@ -5,7 +5,7 @@ import { MessageV2 } from "../../src/session/message-v2"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import type { Provider } from "../../src/provider/provider"
-import { compactionThreshold } from "../../src/session/overflow"
+import { autoCompactAt, compactionThreshold, isOverflow, softThreshold, usable } from "../../src/session/overflow"
 
 // Pure decision logic behind the two overflow patches. Kept separate from
 // `compaction.test.ts` because those tests need a real temp directory and this
@@ -87,6 +87,144 @@ describe("session overflow guard", () => {
           consecutive: 0,
         }).action,
       ).toBe("compact")
+    })
+  })
+
+  describe("compaction.threshold — the operator's soft auto-compaction line", () => {
+    const cfg = (compaction?: ConfigV1.Info["compaction"]) => ({ compaction }) as ConfigV1.Info
+    const model = (limit: Provider.Model["limit"]) => ({ limit }) as Provider.Model
+    // No `limit.input`: the engine's limit is the window minus the output reserve.
+    const plain = model({ context: 200_000, output: 32_000 })
+    // With `limit.input`: the engine's limit is the input limit minus the buffer.
+    const capped = model({ context: 400_000, input: 272_000, output: 128_000 })
+    const tokens = (input: number) => ({ input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })
+    const at = (c: ConfigV1.Info, m: Provider.Model, fixed: number | undefined, afterCompaction?: { input?: number }) =>
+      autoCompactAt({ cfg: c, model: m, fixed, afterCompaction })
+
+    test("is a percent of the whole context window, with and without an input limit", () => {
+      expect(softThreshold({ cfg: cfg({ threshold: 50 }), model: plain })).toBe(100_000)
+      expect(softThreshold({ cfg: cfg({ threshold: 50 }), model: capped })).toBe(200_000)
+      expect(at(cfg({ threshold: 50 }), plain, 20_000)).toBe(100_000)
+      expect(at(cfg({ threshold: 50 }), capped, 20_000)).toBe(200_000)
+      expect(
+        isOverflow({
+          cfg: cfg({ threshold: 50 }),
+          model: plain,
+          tokens: tokens(100_000),
+          at: at(cfg({ threshold: 50 }), plain, 20_000),
+        }),
+      ).toBe(true)
+      expect(
+        isOverflow({
+          cfg: cfg({ threshold: 50 }),
+          model: plain,
+          tokens: tokens(99_999),
+          at: at(cfg({ threshold: 50 }), plain, 20_000),
+        }),
+      ).toBe(false)
+    })
+
+    test("without the key the session compacts exactly where it did before", () => {
+      for (const m of [plain, capped]) {
+        expect(softThreshold({ cfg: cfg(), model: m })).toBeUndefined()
+        expect(at(cfg(), m, 20_000)).toBe(usable({ cfg: cfg(), model: m }))
+        expect(at(cfg({}), m, undefined, {})).toBe(usable({ cfg: cfg({}), model: m }))
+      }
+      expect(isOverflow({ cfg: cfg(), model: plain, tokens: tokens(168_000) })).toBe(true)
+      expect(isOverflow({ cfg: cfg(), model: plain, tokens: tokens(167_999) })).toBe(false)
+    })
+
+    test("never later than the engine's own limit", () => {
+      expect(at(cfg({ threshold: 100 }), plain, 20_000)).toBe(168_000)
+      expect(at(cfg({ threshold: 90 }), capped, 20_000)).toBe(252_000)
+    })
+
+    test("none with auto-compaction off or an unknown window", () => {
+      expect(softThreshold({ cfg: cfg({ auto: false, threshold: 50 }), model: plain })).toBeUndefined()
+      expect(softThreshold({ cfg: cfg({ threshold: 50 }), model: model({ context: 0, output: 0 }) })).toBeUndefined()
+    })
+
+    test("skipped while the fixed overhead is unknown or already reaches it", () => {
+      expect(at(cfg({ threshold: 50 }), plain, undefined)).toBe(168_000)
+      expect(at(cfg({ threshold: 50 }), plain, 100_000)).toBe(168_000)
+      expect(at(cfg({ threshold: 50 }), plain, 99_999)).toBe(100_000)
+    })
+
+    test("skipped until the next compaction when the summary and the overhead already fill it — no loop", () => {
+      const c = cfg({ threshold: 50 })
+      // The first request after the compaction is the one that tells: it is
+      // never compacted on the soft line itself…
+      expect(at(c, plain, 20_000, {})).toBe(168_000)
+      // …and once it came in at or over the line, nor is anything after it.
+      expect(at(c, plain, 20_000, { input: 100_000 })).toBe(168_000)
+      expect(at(c, plain, 20_000, { input: 120_000 })).toBe(168_000)
+      // Under the line, the soft line is back.
+      expect(at(c, plain, 20_000, { input: 40_000 })).toBe(100_000)
+    })
+
+    test("the guards that end a turn stay on the engine's limit", () => {
+      const c = cfg({ threshold: 30 })
+      const hard = compactionThreshold({ cfg: c, model: plain })
+      expect(hard).toBe(168_000)
+      // An overhead over the operator's line is not "no room" — only one over the engine's limit is.
+      expect(SessionPrompt.nextOverflowCompaction({ fixed: 90_000, threshold: hard, consecutive: 0 }).action).toBe(
+        "compact",
+      )
+      expect(SessionPrompt.nextOverflowCompaction({ fixed: 168_000, threshold: hard, consecutive: 0 }).action).toBe(
+        "no-room",
+      )
+    })
+  })
+
+  describe("SessionCompaction.afterLatestCompaction", () => {
+    let n = 0
+    const assistant = (created: number, input: number, extra: Partial<SessionV1.Assistant> = {}) =>
+      ({
+        info: {
+          id: `msg_${String(++n).padStart(4, "0")}`,
+          role: "assistant",
+          time: { created, completed: created },
+          finish: "stop",
+          tokens: { input, output: 10, reasoning: 0, cache: { read: 5, write: 3 } },
+          ...extra,
+        },
+        parts: [],
+      }) as unknown as SessionV1.WithParts
+
+    test("undefined for a session that never compacted", () => {
+      expect(SessionCompaction.afterLatestCompaction([assistant(1, 100), assistant(2, 200)])).toBeUndefined()
+    })
+
+    test("no input while nothing came after the latest compaction", () => {
+      expect(SessionCompaction.afterLatestCompaction([assistant(1, 100), assistant(2, 50, { summary: true })])).toEqual(
+        {},
+      )
+    })
+
+    test("the input of the first request after the LATEST compaction, in any message order", () => {
+      const messages = [
+        assistant(30, 900),
+        assistant(10, 50, { summary: true }),
+        assistant(20, 60, { summary: true }),
+        assistant(25, 700),
+        assistant(5, 400),
+        assistant(15, 800),
+      ]
+      // prompt + cache read + cache write
+      expect(SessionCompaction.afterLatestCompaction(messages)).toEqual({ input: 708 })
+    })
+
+    test("a failed or unfinished summary is no compaction", () => {
+      expect(
+        SessionCompaction.afterLatestCompaction([
+          assistant(1, 100),
+          assistant(2, 50, {
+            summary: true,
+            error: { name: "UnknownError", data: { message: "x" } } as SessionV1.Assistant["error"],
+          }),
+          assistant(3, 60, { summary: true, finish: undefined }),
+        ]),
+      ).toBeUndefined()
     })
   })
 

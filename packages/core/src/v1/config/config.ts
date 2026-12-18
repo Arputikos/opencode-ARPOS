@@ -164,6 +164,11 @@ export const Info = Schema.Struct({
       reserved: Schema.optional(NonNegativeInt).annotate({
         description: "Token buffer for compaction. Leaves enough window to avoid overflow during compaction.",
       }),
+      // ARPOS: the operator's auto-compaction threshold (Settings → Compaction).
+      threshold: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))).annotate({
+        description:
+          "Auto-compact once the context reaches this percent of the model's context window; never later than the engine's own limit",
+      }),
     }),
   ),
   experimental: Schema.optional(

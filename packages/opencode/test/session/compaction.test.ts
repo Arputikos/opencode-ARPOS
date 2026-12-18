@@ -382,6 +382,22 @@ function compactionContext(context: string) {
   })
 }
 
+describe("session.compaction.autoCompactAt (ARPOS compaction.threshold)", () => {
+  itCompaction.instance(
+    "compacts at the configured percent of the window; the guards stay on the engine's limit",
+    Effect.gen(function* () {
+      const compact = yield* SessionCompaction.Service
+      const model = createModel({ context: 200_000, output: 32_000 })
+      const at = yield* compact.autoCompactAt({ model, fixed: 10_000, messages: [] })
+      expect(at).toBe(100_000)
+      const over = { input: 100_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+      expect(yield* compact.isOverflow({ tokens: over, model, at })).toBe(true)
+      expect(yield* compact.isOverflow({ tokens: over, model })).toBe(false)
+      expect(yield* compact.threshold(model)).toBe(168_000)
+    }).pipe(withCompaction({ config: cfg({ threshold: 50 }) })),
+  )
+})
+
 describe("session.compaction.isOverflow", () => {
   it.live(
     "returns true when token count exceeds usable context",

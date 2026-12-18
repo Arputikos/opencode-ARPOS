@@ -14,7 +14,7 @@ import { NotFoundError } from "@/storage/storage"
 
 import { Effect, Layer, Context } from "effect"
 import { InstanceState } from "@/effect/instance-state"
-import { compactionThreshold, isOverflow as overflow, usable } from "./overflow"
+import { autoCompactAt as autoCompactLine, compactionThreshold, isOverflow as overflow, usable } from "./overflow"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -112,6 +112,35 @@ function completedCompactions(messages: SessionV1.WithParts[]) {
   })
 }
 
+/** Later in the conversation: created later, the id breaking a tie (`MessageV2.latest`). */
+function later(info: SessionV1.Assistant, than: SessionV1.Assistant) {
+  return info.time.created !== than.time.created ? info.time.created > than.time.created : info.id > than.id
+}
+
+/**
+ * ARPOS: the session's latest compaction as `autoCompactAt` reads it —
+ * undefined when it never compacted; otherwise the input (prompt and cache) of
+ * the first request after it, absent while there is none. `messages` in any
+ * order: `filterCompacted` reorders them.
+ */
+export function afterLatestCompaction(messages: SessionV1.WithParts[]): { input?: number } | undefined {
+  const finished = messages.flatMap((msg) =>
+    msg.info.role === "assistant" && msg.info.finish && !msg.info.error ? [msg.info] : [],
+  )
+  const summary = finished.reduce<SessionV1.Assistant | undefined>(
+    (latest, info) => (info.summary && (!latest || later(info, latest)) ? info : latest),
+    undefined,
+  )
+  if (!summary) return undefined
+  const first = finished.reduce<SessionV1.Assistant | undefined>(
+    (earliest, info) =>
+      !info.summary && later(info, summary) && (!earliest || later(earliest, info)) ? info : earliest,
+    undefined,
+  )
+  if (!first) return {}
+  return { input: first.tokens.input + first.tokens.cache.read + first.tokens.cache.write }
+}
+
 function preserveRecentBudget(input: { cfg: ConfigV1.Info; model: Provider.Model }) {
   return (
     input.cfg.compaction?.preserve_recent_tokens ??
@@ -196,7 +225,15 @@ export interface Interface {
   readonly isOverflow: (input: {
     tokens: SessionV1.Assistant["tokens"]
     model: Provider.Model
+    /** ARPOS: where this step compacts (`autoCompactAt`); the engine's limit when absent. */
+    at?: number
   }) => Effect.Effect<boolean>
+  /** ARPOS: where a step compacts on its own — `overflow.ts` `autoCompactAt`, for these messages and this fixed overhead. */
+  readonly autoCompactAt: (input: {
+    model: Provider.Model
+    fixed: number | undefined
+    messages: SessionV1.WithParts[]
+  }) => Effect.Effect<number>
   /** ARPOS: the input size at which auto-compaction kicks in; undefined when it is off or the window is unknown. */
   readonly threshold: (model: Provider.Model) => Effect.Effect<number | undefined>
   readonly prune: (input: { sessionID: SessionID }) => Effect.Effect<void>
@@ -235,12 +272,28 @@ const layer = Layer.effect(
     const isOverflow = Effect.fn("SessionCompaction.isOverflow")(function* (input: {
       tokens: SessionV1.Assistant["tokens"]
       model: Provider.Model
+      at?: number
     }) {
       return overflow({
         cfg: yield* config.get(),
         tokens: input.tokens,
         model: input.model,
         outputTokenMax: flags.outputTokenMax,
+        at: input.at,
+      })
+    })
+
+    const autoCompactAt = Effect.fn("SessionCompaction.autoCompactAt")(function* (input: {
+      model: Provider.Model
+      fixed: number | undefined
+      messages: SessionV1.WithParts[]
+    }) {
+      return autoCompactLine({
+        cfg: yield* config.get(),
+        model: input.model,
+        outputTokenMax: flags.outputTokenMax,
+        fixed: input.fixed,
+        afterCompaction: afterLatestCompaction(input.messages),
       })
     })
 
@@ -621,6 +674,7 @@ const layer = Layer.effect(
 
     return Service.of({
       isOverflow,
+      autoCompactAt,
       threshold,
       prune,
       process: processCompaction,

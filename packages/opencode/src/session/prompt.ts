@@ -1495,6 +1495,10 @@ const layer = Layer.effect(
         // empty `unknown` step gets that retry; a second in the same turn ends it —
         // otherwise a provider that keeps answering with nothing is asked forever.
         let retriedEmptyUnknown = false
+        // ARPOS: the fixed overhead (system prompt and tool schemas) the latest
+        // request of this loop measured — what the start of the next iteration
+        // knows of it. Undefined until the first one (`autoCompactAt`).
+        let fixedOverhead: number | undefined
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         // ARPOS: end the turn on an error the orchestrator can show — recorded on
@@ -1683,7 +1687,11 @@ const layer = Layer.effect(
           if (
             lastFinished &&
             lastFinished.summary !== true &&
-            (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
+            (yield* compaction.isOverflow({
+              tokens: lastFinished.tokens,
+              model,
+              at: yield* compaction.autoCompactAt({ model, fixed: fixedOverhead, messages: msgs }),
+            }))
           ) {
             yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true })
             continue
@@ -1831,6 +1839,7 @@ const layer = Layer.effect(
                 serverOf: SessionTools.serverOf,
               }),
             )
+            fixedOverhead = RequestFootprint.fixed(footprint)
             const preflight = RequestFootprint.preflight(footprint, yield* compaction.threshold(model))
             if (preflight === "too-large") {
               yield* Effect.logWarning("request too large, not sent", {
@@ -1869,6 +1878,7 @@ const layer = Layer.effect(
               deferredTools: deferredNames,
               model,
               toolChoice: format.type === "json_schema" ? "required" : undefined,
+              autoCompactAt: yield* compaction.autoCompactAt({ model, fixed: fixedOverhead, messages: msgs }),
             })
 
             // ARPOS: the structured answer is settled — accepted, or refused for

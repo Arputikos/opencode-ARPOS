@@ -387,6 +387,9 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
                   cache: { read: 0, write: 0 },
                 },
                 limit: codexLimit(model),
+                // ARPOS: the Codex backend refuses `temperature` (400 "Unsupported parameter"), which
+                // the title agent sets — every session title failed on a ChatGPT sign-in.
+                capabilities: { ...model.capabilities, temperature: false },
               },
             ]),
         )
